@@ -1,0 +1,77 @@
+name: Build and Release CleanPkg AppImage
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tên tag phát hành (ví dụ v1.0.0)"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-appimage:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Thiết lập Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cài thư viện đồ họa X11/Wayland/Qt cho kiểm thử & đóng gói
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libxkbcommon-x11-0 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xfixes0 \
+            libdbus-1-3 libfontconfig1 libfuse2 file
+
+      - name: Chạy kiểm thử tự động
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt
+          QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -v
+
+      - name: Build CleanPkg-x86_64.AppImage
+        run: bash scripts/build-appimage.sh
+
+      - name: Kiểm thử chạy AppImage offscreen
+        run: |
+          ./dist/CleanPkg-x86_64.AppImage --appimage-extract
+          test -f squashfs-root/cleanpkg.desktop
+          test -f squashfs-root/cleanpkg.svg
+          test -L squashfs-root/.DirIcon
+          test -x squashfs-root/AppRun
+          timeout 6s env QT_QPA_PLATFORM=offscreen ./squashfs-root/AppRun || code=$?
+          if [ "${code:-0}" -ne 0 ] && [ "${code:-0}" -ne 124 ]; then
+            echo "AppImage thoát lỗi bất thường với mã ${code}"
+            exit 1
+          fi
+          rm -rf squashfs-root
+
+      - name: Tải artifact AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: CleanPkg-x86_64-AppImage
+          path: |
+            dist/CleanPkg-x86_64.AppImage
+            dist/SHA256SUMS.txt
+
+      - name: Phát hành GitHub Release kèm AppImage
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          name: CleanPkg ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/CleanPkg-x86_64.AppImage
+            dist/SHA256SUMS.txt
